@@ -195,6 +195,14 @@ class flipConstraints:
         self.__dict__.update(state)
         self.upgradeFromLegacy()
 
+    # The duplicate map (see _dupRows) is a cache: it is rebuilt on demand, so it is not pickled or copied
+    def __getstate__(self):
+        state = self.__dict__
+        if '_dupMapCache' in state:
+            state = state.copy()
+            del state['_dupMapCache']
+        return state
+
     def upgradeFromLegacy(self):
         allN = self.__dict__.get('allN', None)
         redundantFlips = self.__dict__.get('redundantFlips', None)
@@ -515,9 +523,7 @@ class flipConstraints:
         regSet = np.full(self.allN, True, dtype=bool)
         regSet[tuple(self.flipMapSet),] = np.full(len(self.flipMapSet),False,dtype=bool)
         # sel = self.nonRedundantHyperplanes[nodeBytes,]
-        sel = np.array(sorted(list(chain.from_iterable( \
-                   [ self.hyperSet.expandDuplicates(h) for h in self.nonRedundantHyperplanes[nodeBytes,] ] \
-              ))),dtype=np.int64)
+        sel = np.array(sorted(self._expandRows(nodeBytes)),dtype=np.int64)
         regSet[sel,] = np.full(len(sel),False,dtype=bool)
         unflipped = posetFastCharm_numba.is_in_set(self.flipMapSetNP,sel.tolist())
         regSet[unflipped,] = np.full(len(unflipped),True,dtype=bool)
@@ -539,7 +545,8 @@ class flipConstraints:
         else:
             nodeBytes = nodeBytesInt
         H = self.allConstraints.copy() if allN else self.constraints.copy()
-        regSet = self.insertRedundant(nodeBytes) if allN and self.N != self.allN else nodeBytes
+        # (the order of the rows to flip does not matter, and a row listed twice is still flipped once)
+        regSet = self._expandRows(nodeBytes) if allN and self.N != self.allN else nodeBytes
         H[regSet,:] = -H[regSet,:]
         return H
 
@@ -550,10 +557,44 @@ class flipConstraints:
             nodeBytes = tuple(self.bytesToList(nodeBytesInt))
         else:
             nodeBytes = nodeBytesInt
-        sel = sorted(list(chain.from_iterable( \
-                   [ self.hyperSet.expandDuplicates(h) for h in self.nonRedundantHyperplanes[nodeBytes,] ] \
-              )))
-        return tuple(sel) #tuple(self.nonRedundantHyperplanes[nodeBytes,])
+        return tuple(sorted(self._expandRows(nodeBytes))) #tuple(self.nonRedundantHyperplanes[nodeBytes,])
+
+    # The duplicate map: _dupRows(k) is the sorted tuple of the rows of allConstraints[:allN,:] that are the same
+    # hyperplane as non-redundant hyperplane k (k itself included), i.e. hyperSet.expandDuplicates of its row.
+    # expandDuplicates walks the sorted rows of the vectorSet with a vector comparison per step, and it used to be
+    # called for every flipped hyperplane of every region (getRegionConstraints, expandRegion, translateRegion);
+    # its answer only changes when the hyperplanes do, so it is kept here per hyperplane, filled on first use.
+    # Nothing has to invalidate the cache: it is tied to the objects it was computed from. Every method that
+    # changes the hyperplanes (insertHyperplane, removeHyperplanes, maskHyperplanes and the constructors of the
+    # subclasses) assigns a new nonRedundantHyperplanes array or changes allN, and the cache is dropped as soon as
+    # either differs (or hyperSet is another object). NB: a change of hyperSet or of the contents of
+    # nonRedundantHyperplanes IN PLACE, without one of those, would not be noticed.
+    def _dupMap(self):
+        c = self.__dict__.get('_dupMapCache', None)
+        if c is None or c[0] is not self.nonRedundantHyperplanes or c[1] != self.allN or c[2] is not self.hyperSet:
+            c = (self.nonRedundantHyperplanes, self.allN, self.hyperSet, {})
+            self._dupMapCache = c
+        return c[3]
+
+    def _dupRows(self, k):
+        dm = self._dupMap()
+        rows = dm.get(k, None)
+        if rows is None:
+            rows = tuple(self.hyperSet.expandDuplicates(self.nonRedundantHyperplanes[k]))
+            dm[k] = rows
+        return rows
+
+    # The rows of allConstraints[:allN,:] of all the hyperplanes of a region (given as a sequence of non-redundant
+    # hyperplane indices), as a list in no particular order
+    def _expandRows(self, nodeBytes):
+        dm = self._dupMap()
+        rows = []
+        for k in nodeBytes:
+            r = dm.get(k, None)
+            if r is None:
+                r = self._dupRows(k)
+            rows.extend(r)
+        return rows
 
     # A region is labeled by the hyperplanes that separate it from the anchor point (self.pt) of THIS object, so
     # labels of two objects for the same arrangement are only comparable if their anchors lie in the same region.
@@ -605,13 +646,10 @@ class flipConstraints:
             nodeBytes = tuple(self.bytesToList(nodeBytesInt))
         else:
             nodeBytes = nodeBytesInt
-        regSet = np.full(self.allN,False,dtype=bool)
-        sel = sorted(list(chain.from_iterable( \
-                   [ self.hyperSet.expandDuplicates(h) for h in self.nonRedundantHyperplanes[nodeBytes,] ] \
-              )))
-        for ii in sel:
-            regSet[sel] = True
-        return tuple(np.nonzero(regSet)[0])
+        if len(nodeBytes) == 1:
+            # (callers often ask for the duplicates of a single hyperplane; this is the stored tuple itself)
+            return self._dupRows(nodeBytes[0])
+        return tuple(sorted(set(self._expandRows(nodeBytes))))
 
     def collapseRegion(self,nodeBytesInt):
         if isinstance(nodeBytesInt,bytearray):
