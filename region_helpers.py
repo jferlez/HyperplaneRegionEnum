@@ -534,8 +534,19 @@ class flipConstraints:
     # This method accepts region specifications *relative* to the original flipping
     # (i.e. flipped so that self.pt is on the positive side of all hyperplanes).
     # These region specifications are the ones output by the poset enumerator for example.
-    def regionInteriorPoint(self,nodeBytes, allN=False):
-        return findInteriorPoint(self.getRegionConstraints(nodeBytes, allN=False))
+    # A point of the region nodeBytes that satisfies every constraint of the region with a slack of more than tol
+    # (findInteriorPoint: the point with the largest slack, if that slack exceeds tol), or None if there is none.
+    # tol, rTol: by default the tolerances of THIS object, i.e. those of whoever built it and decides with them
+    # which regions exist and which side of a hyperplane a point is on (setRebase). (Until now the default of
+    # findInteriorPoint, 1e-7, applied whatever the object's tolerance was, so a region that the object's user
+    # holds in a table, with a slack between the two, had no interior point here.) The LP is the same for every
+    # tolerance: a region that has a point at a larger tolerance gets the same point at a smaller one.
+    def regionInteriorPoint(self,nodeBytes, allN=False, tol=None, rTol=None):
+        return findInteriorPoint( \
+                    self.getRegionConstraints(nodeBytes, allN=False), \
+                    tol=(getattr(self, 'tol', 1e-9) if tol is None else tol), \
+                    rTol=(getattr(self, 'rTol', 1e-9) if rTol is None else rTol) \
+                )
 
     # This method also accepts region specifications relative to the original flipping
     # ** It will produce INCORRECT results if fed with the output of translateRegion!! **
