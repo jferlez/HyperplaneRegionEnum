@@ -290,7 +290,10 @@ class flipConstraints:
         self.allNrms = np.vstack([ self.allNrms[:self.allN,], np.array([[1]],dtype=np.float64), self.allNrms[self.allN:,] ])
         if not self.normalize is None:
             self.allNrms[self.allN,] = self.normalize / np.linalg.norm(self.allConstraints[self.allN,1:].reshape(1,-1),axis=1).reshape(-1,1)
-            self.allConstraints = self.allNrms * self.allConstraints
+            # Only the hyperplane rows are scaled here: they were just rebuilt from nA / nb, unscaled. The fixed
+            # constraints below them were taken over from the previous allConstraints, where they are scaled
+            # already (scaling them again changed them at every insertion, unless their normals had length 1).
+            self.allConstraints[:self.allN+1,:] = self.allNrms[:self.allN+1,] * self.allConstraints[:self.allN+1,:]
         else:
             self.normalize = None
 
