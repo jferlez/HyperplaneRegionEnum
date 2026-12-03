@@ -1643,6 +1643,45 @@ class successorWorker(Chare):
         self.deferLock = False
         return True
 
+    # A batch of lookups (DistributedHash.QUERYOP_BATCH): qs is a list of what query() takes as q. The keys are
+    # grouped by the hash worker that holds them; each of those gets one message and sends one reply. Returns the
+    # replies in the order of qs.
+    @coro
+    def queryBatch(self, qs, tabIdx=-1):
+        byDest = {}
+        for i, q in enumerate(qs):
+            val = self.hashNode(q)
+            byDest.setdefault(val[0], []).append((i, val))
+        out = [None for _ in qs]
+        self.stats['numQueries'] += len(qs)
+        dests = sorted(byDest.keys())
+        if self.queryMutexChannel is None:
+            # (no hash worker shares a PE with a successor worker through a rate channel: the messages go out
+            # together, and the replies are collected as they come)
+            for dst in dests:
+                self.queryChannels[dst].send((DistributedHash.QUERYOP_BATCH, tabIdx, [v for _, v in byDest[dst]]))
+            for dst in dests:
+                replies = self.queryChannels[dst].recv()
+                for (i, _), r in zip(byDest[dst], replies):
+                    out[i] = r
+        else:
+            # (as query() does it, one hash worker at a time. NOT exercised so far: DistHash.initialize leaves no
+            # overlapping PE with a rate channel, so queryMutexChannel is always None at present)
+            for dst in dests:
+                self.queryChannels[dst].send((DistributedHash.QUERYOP_BATCH, tabIdx, [v for _, v in byDest[dst]]))
+                self.queryMutexChannel.send(charm.myPe())
+                self.queryMutexChannel.recv()
+                if charm.myPe() == dst:
+                    self.thisProxy[self.thisIndex].deferControl(code=3,ret=True).get()
+                else:
+                    self.thisProxy[self.thisIndex].deferControl(code=4,ret=True).get()
+                self.queryMutexChannel.send(1)
+                replies = self.queryChannels[dst].recv()
+                for (i, _), r in zip(byDest[dst], replies):
+                    out[i] = r
+        self.stats['successfulQueries'] += sum([1 for r in out if r[0] > 0])
+        return out, len(dests)
+
     @coro
     def query(self, q, op=None, tabIdx=-1):
         qOp = 0

@@ -19,6 +19,9 @@ from collections import defaultdict, deque
 XFER_CHUNK_SIZE = 1000
 
 QUERYOP_DELETE = 1
+# A batch of lookups: the query message is (QUERYOP_BATCH, tabIdx, [key, ...]), each key being what a single query
+# carries after its (op, tabIdx), and the reply is ONE list with the reply of each key in order. Lookups only.
+QUERYOP_BATCH = 2
 
 class IgnoreArgClass:
     pass
@@ -993,7 +996,28 @@ class HashWorker(Chare):
                     chList.append(ch)
                     val = msg['msg']
                     # print(prefix + ' Processing QUERY message ' + str(val) + ' on PE ' + str(charm.myPe()))
-                    if type(val) is tuple and len(val) >= 5:
+                    if type(val) is tuple and len(val) == 3 and val[0] == QUERYOP_BATCH:
+                        # (QUERYOP_BATCH: the lookup of the single query below, once per key; one reply)
+                        tabIdx = val[1]
+                        if tabIdx == -1:
+                            tabIdx = self.tableNameRevLUT[self.activeTableName]
+                        if (not charm.myPe() in self.overlapPElist) or (not selfQuery or charm.myPe() == chIdx):
+                            answeredSelf = True
+                        if not tabIdx in self.tableNameLUT:
+                            print(f'||||||   ERROR: table index not found {self.tableNameLUT}')
+                            self.queryChannelsHashEnd[chIdx].send([(-1,) for _ in val[2]])
+                        else:
+                            table = self.tableStore[self.tableNameLUT[tabIdx]]['table']
+                            replies = []
+                            for key in val[2]:
+                                newNode = self.nodeConstructor(self.localVarGroup, charm.myPe(), self, self.nodeEqualityFn, self.tagIDtoName, self.tagNametoID, *key)
+                                if newNode in table:
+                                    nd = table[newNode]['ptr']
+                                    replies.append((1,) if not self.queryReturnInfo else (1, nd.face, nd.witness, nd.adj, nd.tags, nd.payload))
+                                else:
+                                    replies.append((-1,))
+                            self.queryChannelsHashEnd[chIdx].send(replies)
+                    elif type(val) is tuple and len(val) >= 5:
                         qOp = val[0]
                         tabIdx = val[1]
                         # print(f' [ + ][ + ][ + ]     Received tabIdx = {tabIdx}')
